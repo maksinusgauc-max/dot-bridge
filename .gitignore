@@ -1,4 +1,5 @@
 dist/
+dot-bridge-demo.html
 site.tar.gz
 .openai/hosting.json
 .env

@@ -4,7 +4,21 @@ An independent, MIT-licensed MCP mailbox for explicitly shared work context and 
 
 **This is an unofficial community project, not an OpenAI product.** It does not expose a Dot's private memory, chat history, tokens, or hidden instructions. It cannot wake a Dot or produce an answer automatically. A user or authorized assistant must handle the queued question and explicitly save a response.
 
-## Tools
+## Try it locally · 0.2.0
+
+Run `npm run demo` with Node.js 22+ and open `dot-bridge-demo.html` in a recent browser. The Russian-language simulation runs the Worker in your tab with an in-memory storage adapter and a demo identity. You act as sender and receiver. No network calls, real deliveries or persistent changes occur. Reload to reset.
+
+## Task receipts
+
+1. Generate a fresh UUID and keep it. Call `submit_task({brief,request_id})` with a brief up to 2,989 characters. Save the returned `task.id`. A retry uses the original request ID and unchanged brief.
+2. The receiver calls `list_tasks({state:"queued"})`. Follow `next_cursor` with the same filter via `cursor` until null, even after an empty page. Pages follow storage order, not creation time. The dashboard shows only the first page.
+3. Check authorization and cost before accepting. With a fresh UUID for this attempt, call `claim_task({id,source,run})`. Start only if state is accepted, run matches and reused is false. If a response was lost, check `get_task({id})` and your previous work before resuming. Never restart on a replay.
+4. Call `finish_task({id,source,run,state,summary})` with the same source and run, state done or blocked, and an accurate outcome. Use a new task for revisions. A stuck claim is never reassigned automatically.
+5. Read `get_task({id})` for current state, timestamps and summary. The identity label is self-reported. A receipt does not prove execution or independently verify who responded.
+
+These five tools use the DB1 question format. Existing questions remain available through the seven original tools. A raw answer to a task question records acceptance. The linked result holds the outcome. Use the task tools for DB1 records, never answer their service records as normal questions. A malformed receipt is flagged for review. No background agent or notification service is included.
+
+## Original tools
 
 | Tool | Purpose |
 | --- | --- |
@@ -16,11 +30,11 @@ An independent, MIT-licensed MCP mailbox for explicitly shared work context and 
 | `get_question` | Retrieve a question and its stored answer |
 | `answer_question` | Save an explicit answer; do not overwrite existing answers |
 
-The dashboard at `GET /` shows the current authenticated identity's records. `POST /mcp` exposes the seven tools. Its supported MCP protocol version is 2026-07-28.
+The dashboard at `GET /` shows the current authenticated identity's records. `POST /mcp` exposes twelve tools. Its supported MCP protocol version is 2026-07-28.
 
 ## Build and test
 
-Requires Node.js 22+ and Bash.
+Requires Node.js 22+. For an offline artifact check, use `npm run build -- --example` and `npm run validate`. Never deploy the example configuration.
 
 ```sh
 npm test

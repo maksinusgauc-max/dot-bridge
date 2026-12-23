@@ -34,7 +34,8 @@ class FakeR2 {
 const alice='auth-user-alpha';
 const bob='auth-user-bravo';
 const base='https://dot-bridge.test';
-const names=['list_context','search_context','publish_context','ask_dot','list_questions','get_question','answer_question'];
+const names=['list_context','search_context','publish_context','ask_dot','list_questions','get_question','answer_question',
+  'submit_task','list_tasks','get_task','claim_task','finish_task'];
 function fixture() {
   const store=new FakeR2();
   const env={BRIDGE:store};
@@ -85,7 +86,7 @@ function findRecord(payload,id) {
   return null;
 }
 
-test('discover handshake and all seven advertised tools', async()=>{
+test('discover handshake and all advertised tools', async()=>{
   const f=fixture();
   const d=result(await f.rpc('server/discover',{},alice));
   const discoveryAnonymous=await f.request('/mcp',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:'discover-guest',method:'server/discover',params:{}})});
@@ -230,4 +231,72 @@ test('require JSON media type, ignore inert metadata and preserve source trust l
   assert.equal(data(r).context.source_verified,false);
   assert.ok(contains(data(await f.call('list_context',{},alice)),'Claimed provenance'));
   assert.ok(!contains(data(await f.call('list_context',{},bob)),'Claimed provenance'));
+});
+
+const newTask=async(f,brief='Test task',request_id=crypto.randomUUID())=>
+  data(await f.call('submit_task',{brief,request_id})).task;
+const executor=id=>({id,source:'Test worker',run:crypto.randomUUID()});
+test('task retries, cross-user isolation, no automatic wake',async()=>{
+  const f=fixture(), request_id=crypto.randomUUID();
+  const task=await newTask(f,'Example',request_id);
+  assert.equal(task.state,'queued');
+  assert.equal((await newTask(f,'Example',request_id)).id,task.id);
+  rejected(await f.call('submit_task',{brief:'Changed',request_id}));
+  rejected(await f.call('get_task',{id:task.id},bob));
+  rejected(await f.call('claim_task',executor(task.id),bob));
+  assert.deepEqual(data(await f.call('list_tasks',{},bob)).items,[]);
+  rejected(await f.call('finish_task',{...executor(task.id),state:'done',summary:'fake'}));
+});
+test('race to accept and finish, safe retries',async()=>{
+  const f=fixture(),{id}=await newTask(f);
+  const runs=[executor(id),executor(id)];
+  const calls=await Promise.all(runs.map(args=>f.call('claim_task',args)));
+  const winners=calls.filter(r=>!r.value.result.isError);
+  assert.equal(winners.length,1);
+  const receipt=data(winners[0]).task;
+  assert.equal(receipt.state,'accepted');
+  const winner=runs.find(x=>x.run===receipt.run);
+  assert.equal(data(await f.call('claim_task',winner)).reused,true);
+  rejected(await f.call('finish_task',{...executor(id),state:'done',summary:'wrong run'}));
+  const outcomes=['done','blocked'].map(state=>({...winner,state,summary:'Tested'}));
+  const finished=await Promise.all(outcomes.map(args=>f.call('finish_task',args)));
+  assert.equal(finished.filter(r=>!r.value.result.isError).length,1);
+  const task=data(await f.call('get_task',{id})).task;
+  assert.equal(data(await f.call('finish_task',outcomes.find(x=>x.state===task.state))).reused,true);
+  assert.equal(task.source_verified,false);
+  assert.equal(f.store.records.size,2);
+});
+test('legacy DB1 records render with escaped text and a linked outcome',async()=>{
+  const f=fixture();
+  const {id}=data(await f.call('ask_dot',{question:'[DB1 TASK] <b>Legacy</b>'})).question;
+  const {id:slot}=data(await f.call('ask_dot',{question:'[DB1 RESULT] '+id,request_id:id})).question;
+  const {run,source}=executor(id);
+  data(await f.call('answer_question',{id,source,answer:JSON.stringify({db:1,state:'accepted',run,result:slot})}));
+  const r=data(await f.call('finish_task',{id,source,run,state:'blocked',summary:'<script>blocked</script>'}));
+  assert.equal(r.task.state,'blocked');
+  const html=await (await f.request('/',{},alice)).text();
+  assert.ok(html.includes('Заблокировано')&&html.includes('&lt;script&gt;blocked'));
+  assert.ok(!html.includes('<b>Legacy')&&!html.includes('[DB1 RESULT]'));
+});
+test('task pagination skips questions and result slots, including empty pages',async()=>{
+  const f=fixture(),expected=[];
+  for(let i=0;i<15;i++)await f.call('ask_dot',{question:'Legacy '+i});
+  for(let i=0;i<4;i++)expected.push((await newTask(f)).id);
+  data(await f.call('claim_task',executor(expected.shift())));
+  const actual=[];
+  let cursor;
+  do{
+    const page=data(await f.call('list_tasks',{state:'queued',limit:1,...(cursor?{cursor}:{})}));
+    actual.push(...page.items.map(t=>t.id));
+    cursor=page.next_cursor;
+  }while(cursor);
+  assert.deepEqual(actual.sort(),expected.sort());
+});
+test('broken receipt cannot be used to finalize another question',async()=>{
+  const f=fixture(),{id}=await newTask(f), {source,run}=executor(id);
+  const {id:other}=data(await f.call('ask_dot',{question:'Other content'})).question;
+  data(await f.call('answer_question',{id,source,answer:JSON.stringify({db:1,state:'accepted',run,result:other})}));
+  rejected(await f.call('finish_task',{id,source,run,state:'done',summary:'no'}));
+  assert.equal(data(await f.call('get_question',{id:other})).question.status,'pending');
+  assert.equal(data(await f.call('list_tasks')).items[0].state,'invalid');
 });

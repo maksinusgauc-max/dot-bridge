@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Dot Bridge · Демо</title>
+<style>
+*{box-sizing:border-box}body{max-width:980px;width:92%;margin:0 auto;background:#101419;color:#f4f5f7;font:16px/1.5 system-ui,sans-serif}
+header,.pair{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{padding:24px 0;border-bottom:1px solid #35404b}b{font-size:21px}b i{color:#8edaca}
+h1{font-size:clamp(28px,5vw,46px);letter-spacing:-.05em;line-height:1.13;margin:36px 0 12px}
+h2{font-size:21px;margin:0 0 14px}p,small,footer{color:#b4bfca}p{margin-top:0}small,footer{font-size:14px}
+main{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:26px 0 18px}
+section{min-width:0;background:#1a2129;border:1px solid #36424d;border-radius:15px;padding:22px}
+textarea{display:block;width:100%;margin:8px 0 15px;border:1px solid #43515f;border-radius:9px;font:inherit;color:inherit;background:#10161c;resize:vertical;padding:12px;min-height:110px}
+button{color:#091d17;background:#90dfca;font:600 16px system-ui;padding:11px 16px;border:0;border-radius:8px;cursor:pointer}
+button.alt{color:#d9e3ed;background:#2c3742}button:disabled,textarea:disabled{opacity:.55;cursor:default}
+#state{color:#8edaca}#log{padding:0;margin:0;list-style:none}li{padding:10px 0;border-top:1px solid #36424d;overflow-wrap:anywhere;white-space:pre-wrap}time{color:#94a8b8;margin-right:15px;font:14px monospace}
+footer{padding:20px 0}#error{color:#ffc19d}#key{overflow-wrap:anywhere;display:block;margin:10px 0}
+@media(max-width:680px){main{grid-template-columns:1fr}section{padding:16px}}
+</style></head>
+<body><header><b><i>●</i> Dot Bridge</b><small>Локальное демо · 0.2.0</small></header>
+<h1>От задания до результата</h1>
+<p>Пройдите путь за обе стороны. Всё происходит в этой вкладке. Сообщение останется здесь, а при обновлении страницы данные исчезнут.</p>
+<main><section><h2>Отправитель</h2>
+<label>Задание<textarea id="brief" maxlength="2989">Проверь, на каком кадре курьер задевает дверной косяк.</textarea></label>
+<div class="pair"><button id="submit">Передать</button><button id="retry" class="alt" disabled>Повторить</button></div>
+<small id="key">При повторной отправке сохраняется тот же номер задания.</small></section>
+<section><div class="pair"><h2>Исполнитель</h2><button id="accept" disabled>Принять</button></div>
+<label>Отчёт или причина остановки<textarea id="summary" disabled maxlength="3000">Первое пересечение на кадре 31. После исправления проверены 73 позы без пересечений.</textarea></label>
+<div class="pair"><button id="done" disabled>Готово</button><button id="blocked" class="alt" disabled>Есть препятствие</button></div></section></main>
+<section><div class="pair"><h2>Журнал</h2><span id="state" role="status">Нет заданий</span></div>
+<div id="error" role="alert"></div><ol id="log"></ol></section>
+<footer class="pair">В демо работает код сервера с хранилищем в памяти.<button class="alt" id="reset">Начать заново</button></footer>
+<script type="module">
+/*WORKER*/
+const el=id=>document.getElementById(id);
+const db=new Map();
+let rev=0;
+const env={BRIDGE:{
+  async get(key){const entry=db.get(key);return entry?{etag:entry.etag,json:async()=>JSON.parse(entry.value)}:null;},
+  async put(key,value,opts){
+    const pre=opts.onlyIf,old=db.get(key);
+    if((pre.etagDoesNotMatch==='*'&&old)||(pre.etagMatches&&pre.etagMatches!==old?.etag))return null;
+    const entry={value,etag:String(++rev)};db.set(key,entry);return entry;
+  },
+  async list({prefix,limit,cursor}){
+    const start=Number(cursor||0),keys=[...db.keys()].filter(k=>k.startsWith(prefix)).sort();
+    return {objects:keys.slice(start,start+limit).map(key=>({key})),truncated:start+limit<keys.length,cursor:String(start+limit)};
+  }
+}};
+const input={request_id:crypto.randomUUID()},actor={source:'Демо',run:crypto.randomUUID()};
+const labels={queued:'В очереди',accepted:'Принято',done:'Готово',blocked:'Заблокировано'};
+async function call(name,args){
+  const res=await worker.fetch(new Request('https://example.invalid/mcp',{method:'POST',
+    headers:{'content-type':'application/json','oai-authenticated-user-id':'local-demo'},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})}),env);
+  const {result,error}=await res.json();
+  if(error||result.isError)throw Error(error?.message||result.content[0].text);
+  return result.structuredContent;
+}
+let busy=false;
+async function perform(step){
+  if(busy)return;
+  busy=true;
+  el('error').textContent='';
+  try{
+    let response;
+    if(step==='submit'||step==='retry'){
+      if(step==='submit')input.brief=el('brief').value;
+      response=await call('submit_task',input);
+      actor.id=response.task.id;
+    }else if(step==='accept')response=await call('claim_task',actor);
+    else response=await call('finish_task',{...actor,state:step,summary:el('summary').value});
+    const {task}=await call('get_task',{id:actor.id});
+    el('state').textContent=labels[task.state];el('key').textContent=task.id;
+    el('submit').disabled=el('brief').disabled=true;el('retry').disabled=false;
+    el('accept').disabled=task.state!=='queued';
+    for(const id of ['summary','done','blocked'])el(id).disabled=task.state!=='accepted';
+    const li=document.createElement('li'),clock=document.createElement('time');
+    clock.textContent=new Date().toLocaleTimeString('ru-RU');
+    li.append(clock,response.reused?'Повторная отправка. Дубликат не создан.':labels[task.state]+' · '+(task.summary||task.source||task.brief));
+    el('log').append(li);
+  }catch(e){el('error').textContent=e.message;}finally{busy=false;}
+}
+for(const id of ['submit','retry','accept','done','blocked'])el(id).onclick=()=>perform(id);
+el('reset').onclick=()=>location.reload();
+</script></body></html>
